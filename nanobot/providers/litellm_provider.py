@@ -5,7 +5,7 @@ import os
 from typing import Any
 
 import litellm
-from litellm import acompletion
+from litellm import acompletion, stream_chunk_builder
 
 from nanobot.providers.base import LLMProvider, LLMResponse, ToolCallRequest
 from nanobot.providers.registry import find_by_model, find_gateway
@@ -149,8 +149,14 @@ class LiteLLMProvider(LLMProvider):
             kwargs["tool_choice"] = "auto"
         
         try:
+            # Use streaming to handle proxies like CCR that always return SSE
+            kwargs["stream"] = True
             response = await acompletion(**kwargs)
-            return self._parse_response(response)
+            chunks = []
+            async for chunk in response:
+                chunks.append(chunk)
+            complete_response = stream_chunk_builder(chunks, messages=messages)
+            return self._parse_response(complete_response)
         except Exception as e:
             # Return error as content for graceful handling
             return LLMResponse(
