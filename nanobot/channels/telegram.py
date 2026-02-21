@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import unicodedata
 from loguru import logger
 from telegram import BotCommand, Update, ReplyParameters
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
@@ -13,6 +14,59 @@ from nanobot.bus.events import OutboundMessage
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.base import BaseChannel
 from nanobot.config.schema import TelegramConfig
+
+
+def _split_table_row(row: str) -> list[str]:
+    """Split a markdown table row by | but respect backtick spans.
+    
+    Pipes inside `backtick code` are not treated as cell separators.
+    """
+    cells = []
+    current = []
+    in_backtick = False
+    for ch in row:
+        if ch == '`':
+            in_backtick = not in_backtick
+            current.append(ch)
+        elif ch == '|' and not in_backtick:
+            cells.append(''.join(current))
+            current = []
+        else:
+            current.append(ch)
+    cells.append(''.join(current))
+    return cells
+
+
+def _display_width(s: str) -> int:
+    """Calculate the visual display width of a string in a monospace font.
+    
+    Wide characters (emoji, CJK) take 2 columns; most others take 1.
+    Uses wcwidth if available, falls back to unicodedata east_asian_width.
+    """
+    try:
+        import wcwidth
+        w = wcwidth.wcswidth(s)
+        if w >= 0:
+            return w
+    except ImportError:
+        pass
+    # Fallback: use east_asian_width
+    width = 0
+    for ch in s:
+        eaw = unicodedata.east_asian_width(ch)
+        if eaw in ('W', 'F'):  # Wide or Fullwidth
+            width += 2
+        else:
+            width += 1
+    return width
+
+
+def _visual_ljust(s: str, target_width: int) -> str:
+    """Left-justify a string to target_width based on visual display width."""
+    current = _display_width(s)
+    if current >= target_width:
+        return s
+    return s + ' ' * (target_width - current)
 
 
 def _markdown_to_telegram_html(text: str) -> str:
@@ -30,7 +84,59 @@ def _markdown_to_telegram_html(text: str) -> str:
     
     text = re.sub(r'```[\w]*\n?([\s\S]*?)```', save_code_block, text)
     
-    # 2. Extract and protect inline code
+    # 2. Convert markdown tables to bullet lists (Telegram doesn't render tables)
+    table_blocks: list[tuple[str, str]] = []  # (format, content) where format is 'html' or 'pre'
+    def save_table_block(m: re.Match) -> str:
+        table_text = m.group(0)
+        lines = table_text.strip().split('\n')
+        rows: list[list[str]] = []
+        for line in lines:
+            stripped = line.strip()
+            if re.match(r'^\|[-\s:|]+\|?\s*$', stripped):
+                continue
+            if stripped.startswith('|'):
+                stripped = stripped[1:]
+            if stripped.endswith('|'):
+                stripped = stripped[:-1]
+            cells = [c.strip() for c in _split_table_row(stripped)]
+            cells = [re.sub(r'\*\*(.+?)\*\*', r'\1', c) for c in cells]
+            cells = [re.sub(r'__(.+?)__', r'\1', c) for c in cells]
+            cells = [re.sub(r'(?<![a-zA-Z0-9])_([^_]+)_(?![a-zA-Z0-9])', r'\1', c) for c in cells]
+            cells = [re.sub(r'`([^`]+)`', r'\1', c) for c in cells]
+            cells = [re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', c) for c in cells]
+            rows.append(cells)
+        if not rows:
+            table_blocks.append(('pre', table_text))
+            return f"\x00TB{len(table_blocks) - 1}\x00"
+        
+        num_cols = max(len(r) for r in rows)
+        header = rows[0] if rows else []
+        data_rows = rows[1:] if len(rows) > 1 else rows
+        
+        if not data_rows:
+            data_rows = rows
+        
+        bullet_lines: list[str] = []
+        for row in data_rows:
+            key = row[0] if len(row) > 0 else ''
+            rest = [row[ci] for ci in range(1, num_cols) if ci < len(row) and row[ci]]
+            
+            key = key.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            rest = [v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") for v in rest]
+            
+            if key and rest:
+                bullet_lines.append(f"• <b>{key}</b> — {' — '.join(rest)}")
+            elif key:
+                bullet_lines.append(f"• <b>{key}</b>")
+            elif rest:
+                bullet_lines.append(f"• {' — '.join(rest)}")
+        
+        table_blocks.append(('html', '\n'.join(bullet_lines)))
+        return f"\x00TB{len(table_blocks) - 1}\x00"
+    
+    text = re.sub(r'(?:^\|.+$\n?)+', save_table_block, text, flags=re.MULTILINE)
+    
+    # 3. Extract and protect inline code
     inline_codes: list[str] = []
     def save_inline_code(m: re.Match) -> str:
         inline_codes.append(m.group(1))
@@ -38,42 +144,50 @@ def _markdown_to_telegram_html(text: str) -> str:
     
     text = re.sub(r'`([^`]+)`', save_inline_code, text)
     
-    # 3. Headers # Title -> just the title text
+    # 4. Headers # Title -> just the title text
     text = re.sub(r'^#{1,6}\s+(.+)$', r'\1', text, flags=re.MULTILINE)
     
-    # 4. Blockquotes > text -> just the text (before HTML escaping)
+    # 5. Blockquotes > text -> just the text (before HTML escaping)
     text = re.sub(r'^>\s*(.*)$', r'\1', text, flags=re.MULTILINE)
     
-    # 5. Escape HTML special characters
+    # 6. Escape HTML special characters
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     
-    # 6. Links [text](url) - must be before bold/italic to handle nested cases
+    # 7. Links [text](url) - must be before bold/italic to handle nested cases
     text = re.sub(r'\[([^\]]+)\]\(([^)]+)\)', r'<a href="\2">\1</a>', text)
     
-    # 7. Bold **text** or __text__
+    # 8. Bold **text** or __text__
     text = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', text)
     text = re.sub(r'__(.+?)__', r'<b>\1</b>', text)
     
-    # 8. Italic _text_ (avoid matching inside words like some_var_name)
+    # 9. Italic _text_ (avoid matching inside words like some_var_name)
     text = re.sub(r'(?<![a-zA-Z0-9])_([^_]+)_(?![a-zA-Z0-9])', r'<i>\1</i>', text)
     
-    # 9. Strikethrough ~~text~~
+    # 10. Strikethrough ~~text~~
     text = re.sub(r'~~(.+?)~~', r'<s>\1</s>', text)
     
-    # 10. Bullet lists - item -> • item
+    # 11. Bullet lists - item -> • item
     text = re.sub(r'^[-*]\s+', '• ', text, flags=re.MULTILINE)
     
-    # 11. Restore inline code with HTML tags
+    # 12. Restore inline code with HTML tags
     for i, code in enumerate(inline_codes):
         # Escape HTML in code content
         escaped = code.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         text = text.replace(f"\x00IC{i}\x00", f"<code>{escaped}</code>")
     
-    # 12. Restore code blocks with HTML tags
+    # 13. Restore code blocks with HTML tags
     for i, code in enumerate(code_blocks):
         # Escape HTML in code content
         escaped = code.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         text = text.replace(f"\x00CB{i}\x00", f"<pre><code>{escaped}</code></pre>")
+    
+    # 14. Restore table blocks: html tables as-is, pre tables as monospace blocks
+    for i, (fmt, table) in enumerate(table_blocks):
+        if fmt == 'html':
+            text = text.replace(f"\x00TB{i}\x00", table)
+        else:
+            escaped = table.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            text = text.replace(f"\x00TB{i}\x00", f"<pre>{escaped}</pre>")
     
     return text
 
