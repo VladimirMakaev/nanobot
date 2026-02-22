@@ -337,8 +337,9 @@ def gateway(
     from nanobot.cron.types import CronJob
     from nanobot.heartbeat.service import HeartbeatService
     from nanobot.pipeline.service import PipelineService
-    from nanobot.pipeline.executors import SpawnExecutor, InlineExecutor
+    from nanobot.pipeline.executors import SpawnExecutor, InlineExecutor, OCExecutor
     from nanobot.bus.events import OutboundMessage
+    from nanobot.inbox.watcher import InboxWatcher
     
     if verbose:
         import logging
@@ -414,6 +415,7 @@ def gateway(
     pipeline.on_agent_call = on_pipeline_agent_call
     pipeline.register_executor("spawn", SpawnExecutor(agent.subagents))
     pipeline.register_executor("inline", InlineExecutor())
+    pipeline.register_executor("oc", OCExecutor())
     
     # Create heartbeat service
     async def on_heartbeat(prompt: str) -> str:
@@ -427,6 +429,10 @@ def gateway(
         enabled=True
     )
     
+    # Create inbox watcher
+    inbox_dir = get_data_dir() / "inbox"
+    inbox_watcher = InboxWatcher(inbox_dir, bus)
+
     # Create channel manager
     channels = ChannelManager(config, bus)
     
@@ -444,12 +450,14 @@ def gateway(
         console.print(f"[green]✓[/green] Pipeline: {len(active_pipelines)} active")
 
     console.print(f"[green]✓[/green] Heartbeat: every 30m")
+    console.print(f"[green]✓[/green] Inbox watcher: {inbox_dir}")
     
     async def run():
         try:
             await cron.start()
             await heartbeat.start()
             await pipeline.start()
+            inbox_task = asyncio.create_task(inbox_watcher.start())
             await asyncio.gather(
                 agent.run(),
                 channels.start_all(),
@@ -457,6 +465,7 @@ def gateway(
         except KeyboardInterrupt:
             console.print("\nShutting down...")
         finally:
+            await inbox_watcher.stop()
             await agent.close_mcp()
             heartbeat.stop()
             pipeline.stop()
@@ -994,6 +1003,50 @@ def cron_run(
             _print_agent_response(result_holder[0], render_markdown=True)
     else:
         console.print(f"[red]Failed to run job {job_id}[/red]")
+
+
+# ============================================================================
+# Inject Command
+# ============================================================================
+
+
+@app.command()
+def inject(
+    message: str = typer.Argument(..., help="Message to inject"),
+    channel: str = typer.Option("telegram", help="Target channel"),
+    chat_id: str = typer.Option("", help="Target chat ID"),
+    source: str = typer.Option("cli", help="Source identifier"),
+):
+    """Inject a message into nanobot's inbox for processing.
+
+    This is a standalone command — it does NOT require a running nanobot.
+    It writes a JSON file to ~/.nanobot/inbox/ which the inbox watcher
+    picks up when the gateway is running.
+    """
+    import json
+    import time
+    import uuid
+    from nanobot.config.loader import get_data_dir
+
+    inbox_dir = get_data_dir() / "inbox"
+    inbox_dir.mkdir(parents=True, exist_ok=True)
+
+    ts = int(time.time() * 1000)
+    short_id = uuid.uuid4().hex[:8]
+    filename = f"{ts}-{short_id}.json"
+
+    payload = {
+        "source": source,
+        "channel": channel,
+        "chat_id": chat_id,
+        "sender_id": "system",
+        "content": message,
+        "metadata": {"injected_by": source},
+    }
+
+    path = inbox_dir / filename
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    console.print(f"[green]✓[/green] Message written to {path}")
 
 
 # ============================================================================
