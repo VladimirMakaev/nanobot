@@ -24,6 +24,7 @@ def _write_inbox_file(
     chat_id: str = "123",
     sender_id: str = "system",
     source: str = "test",
+    mode: str = "inject",
     *,
     timestamp_ms: int | None = None,
     suffix: str = "aaa",
@@ -43,6 +44,7 @@ def _write_inbox_file(
             "chat_id": chat_id,
             "sender_id": sender_id,
             "content": content,
+            "mode": mode,
             "metadata": {"test": True},
         }
         path.write_text(json.dumps(payload), encoding="utf-8")
@@ -170,12 +172,50 @@ async def test_watcher_default_sender_id(tmp_path) -> None:
 
     inbox.mkdir(parents=True, exist_ok=True)
     path = inbox / "100-nosender.json"
-    path.write_text(json.dumps({"content": "hi", "channel": "slack", "chat_id": "c1"}))
+    path.write_text(json.dumps({"content": "hi", "channel": "slack", "chat_id": "c1", "mode": "inject"}))
 
     await watcher._poll()
 
     msg = await bus.consume_inbound()
     assert msg.sender_id == "system"
+
+
+@pytest.mark.asyncio
+async def test_watcher_notify_mode_publishes_outbound(tmp_path) -> None:
+    """Files with mode='notify' publish to outbound (direct delivery, no agent)."""
+    inbox = tmp_path / "inbox"
+    bus = MessageBus()
+    watcher = InboxWatcher(inbox, bus, poll_interval=0.1)
+
+    _write_inbox_file(inbox, content="step done", channel="telegram", chat_id="42", mode="notify")
+
+    await watcher._poll()
+
+    # Should be outbound, not inbound
+    assert bus.inbound_size == 0
+    msg = await bus.consume_outbound()
+    assert msg.channel == "telegram"
+    assert msg.chat_id == "42"
+    assert msg.content == "step done"
+
+
+@pytest.mark.asyncio
+async def test_watcher_default_mode_is_notify(tmp_path) -> None:
+    """Files without a mode field default to 'notify' (outbound)."""
+    inbox = tmp_path / "inbox"
+    bus = MessageBus()
+    watcher = InboxWatcher(inbox, bus, poll_interval=0.1)
+
+    inbox.mkdir(parents=True, exist_ok=True)
+    path = inbox / "100-nomode.json"
+    path.write_text(json.dumps({"content": "hello", "channel": "telegram", "chat_id": "1"}))
+
+    await watcher._poll()
+
+    # No mode → defaults to notify → outbound
+    assert bus.inbound_size == 0
+    msg = await bus.consume_outbound()
+    assert msg.content == "hello"
 
 
 # ---------------------------------------------------------------------------
