@@ -6,15 +6,14 @@ that directory and publishes messages to the MessageBus.
 
 import asyncio
 import json
-import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from nanobot.bus.events import InboundMessage
-from nanobot.bus.queue import MessageBus
+from loguru import logger
 
-logger = logging.getLogger(__name__)
+from nanobot.bus.events import InboundMessage, OutboundMessage
+from nanobot.bus.queue import MessageBus
 
 
 class InboxWatcher:
@@ -79,21 +78,35 @@ class InboxWatcher:
         try:
             raw = path.read_text(encoding="utf-8")
             data: dict[str, Any] = json.loads(raw)
-            msg = self._build_message(data)
         except Exception as exc:
-            logger.warning("Failed to process inbox file %s: %s", path.name, exc)
+            logger.warning("Failed to process inbox file {}: {}", path.name, exc)
             self._move_to_failed(path)
             return
 
-        await self.bus.publish_inbound(msg)
-        logger.info("Published inbox message from %s (file: %s)", data.get("source", "unknown"), path.name)
+        mode = data.get("mode", "notify")  # "notify" (outbound) or "inject" (inbound)
+
+        if mode == "inject":
+            # Inbound: enters agent loop as a user message
+            msg = self._build_inbound_message(data)
+            await self.bus.publish_inbound(msg)
+            logger.info("Published inbox INBOUND message from {} (file: {})", data.get("source", "unknown"), path.name)
+        else:
+            # Notify: direct delivery to channel, no agent processing
+            msg = OutboundMessage(
+                channel=data.get("channel", "telegram"),
+                chat_id=data.get("chat_id", ""),
+                content=data.get("content", ""),
+            )
+            await self.bus.publish_outbound(msg)
+            logger.info("Published inbox OUTBOUND notification from {} (file: {})", data.get("source", "unknown"), path.name)
+
         try:
             path.unlink()
         except OSError as exc:
-            logger.warning("Could not delete inbox file %s: %s", path.name, exc)
+            logger.warning("Could not delete inbox file {}: {}", path.name, exc)
 
     @staticmethod
-    def _build_message(data: dict[str, Any]) -> InboundMessage:
+    def _build_inbound_message(data: dict[str, Any]) -> InboundMessage:
         """Construct an :class:`InboundMessage` from parsed JSON *data*."""
         content = data.get("content", "")
         prefixed_content = f"[System: external] {content}"

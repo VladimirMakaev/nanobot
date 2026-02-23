@@ -194,7 +194,7 @@ class OCExecutor(Executor):
 
     # Default OC binary location (mise-managed)
     DEFAULT_OC_PATH = os.path.expanduser(
-        "~/.local/share/mise/installs/opencode/1.2.1/bin/opencode"
+        "~/.local/share/mise/installs/opencode/1.2.1/opencode"
     )
 
     def __init__(self, oc_path: str | None = None, log_dir: Path | None = None):

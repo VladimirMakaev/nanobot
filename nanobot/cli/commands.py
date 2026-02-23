@@ -1016,12 +1016,17 @@ def inject(
     channel: str = typer.Option("telegram", help="Target channel"),
     chat_id: str = typer.Option("", help="Target chat ID"),
     source: str = typer.Option("cli", help="Source identifier"),
+    mode: str = typer.Option("notify", help="Mode: 'notify' (direct delivery) or 'inject' (enters agent loop)"),
 ):
-    """Inject a message into nanobot's inbox for processing.
+    """Inject a message into nanobot's inbox.
 
     This is a standalone command — it does NOT require a running nanobot.
     It writes a JSON file to ~/.nanobot/inbox/ which the inbox watcher
     picks up when the gateway is running.
+
+    Modes:
+      notify  — Direct delivery to channel (default). No agent processing.
+      inject  — Enters the agent loop as an inbound message for processing.
     """
     import json
     import time
@@ -1041,12 +1046,13 @@ def inject(
         "chat_id": chat_id,
         "sender_id": "system",
         "content": message,
+        "mode": mode,
         "metadata": {"injected_by": source},
     }
 
     path = inbox_dir / filename
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    console.print(f"[green]✓[/green] Message written to {path}")
+    console.print(f"[green]✓[/green] Message written to {path} (mode={mode})")
 
 
 # ============================================================================
