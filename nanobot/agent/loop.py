@@ -60,10 +60,8 @@ class AgentLoop:
         restrict_to_workspace: bool = False,
         session_manager: SessionManager | None = None,
         mcp_servers: dict | None = None,
-        pipeline_service: "PipelineService | None" = None,
     ):
         from nanobot.config.schema import ExecToolConfig
-        from nanobot.pipeline.service import PipelineService
         self.bus = bus
         self.provider = provider
         self.workspace = workspace
@@ -75,7 +73,6 @@ class AgentLoop:
         self.brave_api_key = brave_api_key
         self.exec_config = exec_config or ExecToolConfig()
         self.cron_service = cron_service
-        self.pipeline_service = pipeline_service
         self.restrict_to_workspace = restrict_to_workspace
 
         self.context = ContextBuilder(workspace)
@@ -117,8 +114,7 @@ class AgentLoop:
         self.tools.register(SpawnTool(manager=self.subagents))
         if self.cron_service:
             self.tools.register(CronTool(self.cron_service))
-        if self.pipeline_service:
-            self.tools.register(PipelineTool(self.pipeline_service))
+        self.tools.register(PipelineTool())
 
     async def _connect_mcp(self) -> None:
         """Connect to configured MCP servers (one-time, lazy)."""
@@ -155,10 +151,6 @@ class AgentLoop:
         if cron_tool := self.tools.get("cron"):
             if isinstance(cron_tool, CronTool):
                 cron_tool.set_context(channel, chat_id)
-
-        if pipeline_tool := self.tools.get("pipeline"):
-            if isinstance(pipeline_tool, PipelineTool):
-                pipeline_tool.set_context(channel, chat_id)
 
     @staticmethod
     def _strip_think(text: str | None) -> str | None:

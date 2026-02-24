@@ -49,7 +49,6 @@ class SubagentManager:
         self.exec_config = exec_config or ExecToolConfig()
         self.restrict_to_workspace = restrict_to_workspace
         self._running_tasks: dict[str, asyncio.Task[None]] = {}
-        self.pipeline_service = None  # Set by AgentLoop; routes pipeline completions
     
     async def spawn(
         self,
@@ -194,12 +193,6 @@ class SubagentManager:
         status: str,
     ) -> None:
         """Announce the subagent result to the main agent via the message bus."""
-        # Route pipeline subagent completions directly to PipelineService
-        if self.pipeline_service and self.pipeline_service.find_pipeline_by_task_id(task_id):
-            self.pipeline_service.mark_executor_done(task_id, result, status)
-            logger.info(f"Subagent [{task_id}] routed to pipeline service")
-            return
-
         status_text = "completed successfully" if status == "ok" else "failed"
         
         announce_content = f"""[Subagent '{label}' {status_text}]

@@ -336,8 +336,6 @@ def gateway(
     from nanobot.cron.service import CronService
     from nanobot.cron.types import CronJob
     from nanobot.heartbeat.service import HeartbeatService
-    from nanobot.pipeline.service import PipelineService
-    from nanobot.pipeline.executors import SpawnExecutor, InlineExecutor, OCExecutor
     from nanobot.bus.events import OutboundMessage
     from nanobot.inbox.watcher import InboxWatcher
     
@@ -356,10 +354,6 @@ def gateway(
     cron_store_path = get_data_dir() / "cron" / "jobs.json"
     cron = CronService(cron_store_path)
     
-    # Create pipeline service (executors wired after agent creation)
-    pipeline_store_path = get_data_dir() / "pipelines"
-    pipeline = PipelineService(pipeline_store_path)
-    
     # Create agent with cron service
     agent = AgentLoop(
         bus=bus,
@@ -376,7 +370,6 @@ def gateway(
         restrict_to_workspace=config.tools.restrict_to_workspace,
         session_manager=session_manager,
         mcp_servers=config.tools.mcp_servers,
-        pipeline_service=pipeline,
     )
     
     # Set cron callback (needs agent)
@@ -397,25 +390,6 @@ def gateway(
             ))
         return response
     cron.on_job = on_cron_job
-    
-    # Wire pipeline service
-    agent.subagents.pipeline_service = pipeline
-    
-    async def on_pipeline_notify(message: str, **kwargs) -> None:
-        await bus.publish_outbound(OutboundMessage(
-            channel=kwargs.get("channel", "cli"),
-            chat_id=kwargs.get("chat_id", "direct"),
-            content=message,
-        ))
-    
-    async def on_pipeline_agent_call(prompt: str) -> str:
-        return await agent.process_direct(prompt, session_key="pipeline:analysis")
-    
-    pipeline.on_notify = on_pipeline_notify
-    pipeline.on_agent_call = on_pipeline_agent_call
-    pipeline.register_executor("spawn", SpawnExecutor(agent.subagents))
-    pipeline.register_executor("inline", InlineExecutor())
-    pipeline.register_executor("oc", OCExecutor())
     
     # Create heartbeat service
     async def on_heartbeat(prompt: str) -> str:
@@ -445,10 +419,6 @@ def gateway(
     if cron_status["jobs"] > 0:
         console.print(f"[green]✓[/green] Cron: {cron_status['jobs']} scheduled jobs")
     
-    active_pipelines = pipeline.store.get_active()
-    if active_pipelines:
-        console.print(f"[green]✓[/green] Pipeline: {len(active_pipelines)} active")
-
     console.print(f"[green]✓[/green] Heartbeat: every 30m")
     console.print(f"[green]✓[/green] Inbox watcher: {inbox_dir}")
     
@@ -456,7 +426,6 @@ def gateway(
         try:
             await cron.start()
             await heartbeat.start()
-            await pipeline.start()
             inbox_task = asyncio.create_task(inbox_watcher.start())
             await asyncio.gather(
                 agent.run(),
@@ -468,7 +437,6 @@ def gateway(
             await inbox_watcher.stop()
             await agent.close_mcp()
             heartbeat.stop()
-            pipeline.stop()
             cron.stop()
             agent.stop()
             await channels.stop_all()
