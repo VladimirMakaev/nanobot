@@ -221,13 +221,9 @@ class LiteLLMProvider(LLMProvider):
             kwargs["tool_choice"] = "auto"
         
         try:
-            # Use streaming to handle proxies like CCR that always return SSE
-            kwargs["stream"] = True
-            response = await acompletion(**kwargs)
-            chunks = []
-            async for chunk in response:
-                chunks.append(chunk)
-            complete_response = stream_chunk_builder(chunks, messages=messages)
+            # Non-streaming: CCR relay handles SSE->JSON conversion server-side
+            kwargs["stream"] = False
+            complete_response = await acompletion(**kwargs)
             return self._parse_response(complete_response)
         except Exception as e:
             # Return error as content for graceful handling
