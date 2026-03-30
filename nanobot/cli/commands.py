@@ -924,6 +924,14 @@ def _run_gateway(
     ))
     console.print(f"[green]✓[/green] Dream: {dream_cfg.describe_schedule()}")
 
+    # Inbox watcher for external message injection (ci-webhook, etc.)
+    from nanobot.inbox.watcher import InboxWatcher
+    from nanobot.config.paths import get_data_dir
+    inbox_dir = get_data_dir() / "inbox"
+    inbox_dir.mkdir(parents=True, exist_ok=True)
+    inbox_watcher = InboxWatcher(inbox_dir, bus)
+    console.print(f"[green]✓[/green] Inbox watcher: {inbox_dir}")
+
     async def _open_browser_when_ready() -> None:
         """Wait for the gateway to bind, then point the user's browser at the webui."""
         if not open_browser_url:
@@ -957,6 +965,7 @@ def _run_gateway(
                 agent.run(),
                 channels.start_all(),
                 _health_server(config.gateway.host, port),
+                inbox_watcher.start(),
             ]
             if open_browser_url:
                 tasks.append(_open_browser_when_ready())
@@ -970,6 +979,7 @@ def _run_gateway(
             console.print(traceback.format_exc())
         finally:
             await agent.close_mcp()
+            await inbox_watcher.stop()
             heartbeat.stop()
             cron.stop()
             agent.stop()
@@ -1535,3 +1545,40 @@ def _login_github_copilot() -> None:
 
 if __name__ == "__main__":
     app()
+
+
+@app.command()
+def inject(
+    message: str = typer.Argument(..., help="Message text to inject"),
+    mode: str = typer.Option("notify", help="Delivery mode: inject (agent loop) or notify (direct)"),
+    channel: str = typer.Option("telegram", help="Target channel"),
+    chat_id: str = typer.Option("", help="Target chat ID"),
+    source: str = typer.Option("cli", help="Source identifier"),
+    inbox_dir: str = typer.Option(None, help="Inbox directory (default: ~/.nanobot/inbox)"),
+):
+    """Inject a message into a running nanobot gateway via the inbox."""
+    import json
+    import time
+    from pathlib import Path
+    from nanobot.config.paths import get_data_dir
+
+    if inbox_dir is None:
+        inbox_dir = str(get_data_dir() / "inbox")
+
+    inbox_path = Path(inbox_dir)
+    inbox_path.mkdir(parents=True, exist_ok=True)
+
+    payload = {
+        "content": message,
+        "mode": mode,
+        "channel": channel,
+        "chat_id": chat_id,
+        "source": source,
+        "timestamp": time.time(),
+    }
+
+    filename = f"{int(time.time() * 1000)}-{source}-inject.json"
+    filepath = inbox_path / filename
+    filepath.write_text(json.dumps(payload))
+    typer.echo(f"Injected message to {filepath}")
+
