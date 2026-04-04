@@ -904,7 +904,7 @@ class AgentLoop:
                 "include_timestamps": True,
             }
             history = session.get_history(**_hist_kwargs)
-            current_role = "assistant" if is_subagent else "user"
+            current_role = "user"  # always user role — assistant prefill not supported by all providers
 
             # Subagent content is already in `history` above; passing it again
             # as current_message would double-project it into the prompt.

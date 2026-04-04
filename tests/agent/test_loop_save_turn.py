@@ -598,8 +598,16 @@ async def test_system_subagent_followup_is_persisted_before_prompt_assembly(tmp_
     # ``[Message Time: ...]`` (which then leaks back to the user).
     assert "[Message Time:" in non_system[0]["content"]
     assert "[Message Time:" not in non_system[1]["content"]
+    # Subagent followup is persisted into history as an assistant message
+    # (see _persist_subagent_followup). With current_role pinned to "user"
+    # (to avoid Anthropic prefill rejection), the runtime context is appended
+    # as a separate trailing user message instead of being merged into the
+    # subagent assistant turn.
+    assert non_system[2]["role"] == "assistant"
     assert non_system[2]["content"].count("subagent result") == 1
-    assert "Current Time:" in non_system[2]["content"]
+    assert "Current Time:" not in non_system[2]["content"]
+    assert non_system[3]["role"] == "user"
+    assert "Current Time:" in non_system[3]["content"]
 
     loop.sessions.invalidate("cli:test")
     persisted = loop.sessions.get_or_create("cli:test")
